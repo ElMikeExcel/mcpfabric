@@ -17,6 +17,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -302,23 +303,42 @@ public final class InteractHandlers {
 			return o;
 		});
 
-		router.register("interact.useEntity", ctx -> ClientMc.call(() -> {
-			requireControl();
-			MultiPlayerGameMode gm = ClientMc.gameMode();
-			LocalPlayer p = ClientMc.player();
-			Entity e = findEntity(ctx.getString("uuid"));
+		router.register("interact.useEntity", ctx -> {
+			String uuid = ctx.getString("uuid");
+			// Aim first, like a player looking at the entity before clicking it: face its body
+			// and work out where on it the click lands. The old position-less hit result read to
+			// listeners that key on the clicked position as a click at the entity's feet, and
+			// some never registered it at all.
+			UseAim aim = ClientMc.call(() -> {
+				requireControl();
+				LocalPlayer p = ClientMc.player();
+				Entity e = findEntity(uuid);
+				boolean inReach = ClientMc.canReachEntity(p, e, ENTITY_REACH_BUFFER);
+				Vec3 target = e.getBoundingBox().getCenter();
+				float[] look = lookAngles(p.getEyePosition(), target);
+				if (inReach) turn(p, look[0], look[1]);
+				return new UseAim(ClientMc.level().dimension(), e.getUUID(), e.getName().getString(), inReach,
+						p.getUUID(), look[0], look[1], hitLocation(p, e, target));
+			});
 			// The server ignores interactions beyond its range: do not send (or report a prediction for) them.
-			if (!ClientMc.canReachEntity(p, e, ENTITY_REACH_BUFFER)) {
-				return outOfReach(new EntityAim(ClientMc.level().dimension(), e.getUUID(), e.getName().getString(), false));
+			if (!aim.inReach()) {
+				return outOfReach(new EntityAim(aim.dimension(), aim.entity(), aim.name(), false));
 			}
-			//? if <26.1 {
-			InteractionResult result = gm.interact(p, e, InteractionHand.MAIN_HAND);
-			//?} else
-			/*InteractionResult result = gm.interact(p, e, new net.minecraft.world.phys.EntityHitResult(e), InteractionHand.MAIN_HAND);*/
+			// The interact packet carries no rotation: the server judges the click by the rotation
+			// it last received, so wait until it has the aim (same pattern as interact.placeAt).
+			ServerLevel level = ServerSide.level(aim.dimension());
+			awaitRotation(level, aim.player(), aim.yaw(), aim.pitch());
+			InteractionResult result = ClientMc.call(() -> {
+				requireControl();
+				MultiPlayerGameMode gm = ClientMc.gameMode();
+				LocalPlayer p = ClientMc.player();
+				Entity e = findEntity(uuid);
+				return interact(gm, p, e, new EntityHitResult(e, aim.hit()));
+			});
 			JsonObject o = new JsonObject();
 			o.addProperty("result", String.valueOf(result));
 			return o;
-		}));
+		});
 
 		router.register("interact.stopBreaking", ctx -> ClientMc.call(() -> {
 			BotController.get().stopMining();
@@ -340,6 +360,32 @@ public final class InteractHandlers {
 
 	/** An entity action's target, read on the client thread. */
 	private record EntityAim(ResourceKey<Level> dimension, UUID entity, String name, boolean inReach) {}
+
+	/** A useEntity aim: where the player must look, and where on the entity the click lands. */
+	private record UseAim(ResourceKey<Level> dimension, UUID entity, String name, boolean inReach,
+			UUID player, float yaw, float pitch, Vec3 hit) {}
+
+	/** Yaw/pitch that face {@code target} from {@code eye} (same math as control.lookAt). */
+	private static float[] lookAngles(Vec3 eye, Vec3 target) {
+		double dx = target.x - eye.x;
+		double dy = target.y - eye.y;
+		double dz = target.z - eye.z;
+		double horiz = Math.sqrt(dx * dx + dz * dz);
+		float yaw = (float) (Mth.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0F;
+		float pitch = (float) (-(Mth.atan2(dy, horiz) * (180.0 / Math.PI)));
+		return new float[]{yaw, Mth.clamp(pitch, -90.0F, 90.0F)};
+	}
+
+	/**
+	 * Where a click aimed at {@code aimPoint} lands on the entity: the look ray's first contact
+	 * with its (pick-inflated) bounding box, or the aim point itself when the eye starts inside it.
+	 */
+	private static Vec3 hitLocation(LocalPlayer p, Entity e, Vec3 aimPoint) {
+		Vec3 eye = p.getEyePosition();
+		Vec3 dir = aimPoint.subtract(eye);
+		if (dir.lengthSqr() < 1.0e-6) return aimPoint;
+		return e.getBoundingBox().inflate(e.getPickRadius()).clip(eye, eye.add(dir.scale(2.0))).orElse(aimPoint);
+	}
 
 	private static JsonObject outOfReach(EntityAim aim) {
 		JsonObject o = new JsonObject();
