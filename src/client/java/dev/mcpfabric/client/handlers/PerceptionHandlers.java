@@ -19,6 +19,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -59,7 +60,8 @@ import java.util.function.Predicate;
  *       (containers, workstations, beds, portals, spawners) and positions of requested blocks;</li>
  *   <li>{@code perception.blocks} — block ids at given positions, optionally with the best hotbar
  *       tool to mine each one;</li>
- *   <li>{@code perception.entities} — nearby dropped items, hostile and passive mobs, players.</li>
+ *   <li>{@code perception.entities} — nearby dropped items, hostile and passive mobs, players
+ *       and display entities.</li>
  * </ul>
  */
 public final class PerceptionHandlers {
@@ -310,6 +312,7 @@ public final class PerceptionHandlers {
 		if (e instanceof Player) return "player";
 		if (e instanceof Enemy) return "hostile";
 		if (e instanceof LivingEntity) return "passive";
+		if (e instanceof Display) return "display";
 		return "other";
 	}
 
