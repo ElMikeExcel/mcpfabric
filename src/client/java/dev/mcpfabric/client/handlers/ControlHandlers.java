@@ -73,7 +73,16 @@ public final class ControlHandlers {
 
 		router.register("control.stopUsing", ctx -> ClientMc.call(() -> {
 			ClientMc.mc().options.keyUse.setDown(false);
-			ClientMc.player().stopUsingItem();
+			LocalPlayer p = ClientMc.player();
+			// Release the way a player letting go of the use key does: the game mode completes
+			// the use, so a drawn bow looses and other chargeables fire. stopUsingItem() is the
+			// cancel path and would silently discard the charge instead. When nothing is in
+			// use, keep it as a harmless no-op cleanup.
+			if (p.isUsingItem()) {
+				ClientMc.gameMode().releaseUsingItem(p);
+			} else {
+				p.stopUsingItem();
+			}
 			return Json.ok("stopped using");
 		}));
 	}
